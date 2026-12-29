@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XLqIKB6tMtXPx9SGkt/ofBLpnmWRs3YjRhXCNR26Eo8=' 'sha256-/OCwl3oZLd57kdb9cm23PEt13huCtVr+/oQJCDVJAQ4='; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Private page</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%2393abd6'/%3E%3Ccircle cx='16' cy='16' r='11.5' fill='%236488c4'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23345b99'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23a8262f'/%3E%3C/svg%3E">
+<style id="style">/* The page in front of the website: one sentence on the same paper and in the same ink (src/style.css), so nothing jumps when it opens. */
+:root { color-scheme: light; --page: #f4f7f2; --ink: #16233a; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --page: #141c22; --ink: #e8eeea; } }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: var(--page); color: var(--ink); font: 400 20px/1.5 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+p { margin: 0; padding: 24px; max-width: 30ch; text-align: center; text-wrap: balance; }
+</style>
+</head>
+<body>
+<main>
+  <p id="said" role="status"></p>
+  <noscript><p>This page is private. Please contact its owner.</p></noscript>
+</main>
+<script type="application/json" id="open">{"locked":[{"file":"1260c161851c4e882d1dcd5461b85d97.bin","check":"773d302b8b35fe0b"},{"file":"00d4874c900c32672cf0716539101363.bin","check":"562bfae25f641463"}],"keyLength":44}</script>
+<script>(() => {
+'use strict';
+// The page in front of the website: one sentence, and nothing about the family. site/publish.mjs puts this program into it.
+//
+// With the right key it fetches the locked website, opens it here in the browser and puts it in the place of this page.
+// The key sits after the "#" in the link. Browsers keep that part to themselves, so it is never sent to the server.
+// All this page knows is in the block called "open": which locked files there are, and how to tell whether a key fits one.
+
+const OPEN = JSON.parse(document.getElementById('open').textContent);
+const $ = (id) => document.getElementById(id);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (k.startsWith('on')) el.addEventListener(k.slice(2), v); else if (v !== false) el.setAttribute(k, v === true ? '' : v);
+  el.append(...kids);
+  return el;
+}
+
+// ---- the key: read from the link, kept for this tab, or on this device if the reader asks for that
+
+const SLOT = 'family-tree-public:key';
+const store = (name) => { try { return window[name]; } catch { return null; } };
+const keptAlways = () => store('localStorage')?.getItem(SLOT) || '';
+const keptKey = () => keptAlways() || store('sessionStorage')?.getItem(SLOT) || '';
+function forgetKey() { for (const name of ['localStorage', 'sessionStorage']) store(name)?.removeItem(SLOT); }
+function keepKey(key, always) {
+  forgetKey();
+  try { store(always ? 'localStorage' : 'sessionStorage')?.setItem(SLOT, key); } catch { /* a private window may refuse; the link still works */ }
+}
+
+// "https://.../#k=KEY", or "#k=KEY/tree" to go on to one page of the website.
+const readLink = () => { const m = location.hash.match(/#k(?:=|%3D)([A-Za-z0-9]*)(\/\S*)?/i); return m && { key: m[1], page: m[2] || '' }; };
+const plainAddress = (page = '') => location.pathname + location.search + (page ? `#${page}` : '');
+
+// ---- opening the lock
+
+const bytes = (text) => new TextEncoder().encode(text);
+const hex = (b) => [...b].map((n) => n.toString(16).padStart(2, '0')).join('');
+async function part(key, what, size = 32) {
+  const from = await crypto.subtle.importKey('raw', bytes(key), 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: bytes(`family-tree-public ${what}`) }, from, size * 8));
+}
+const lockOf = (raw) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+const problem = (kind) => Object.assign(new Error(kind), { kind });
+async function unseal(file, lock) {
+  let res;
+  try { res = await fetch(`locked/${file}`); } catch { throw problem('offline'); }
+  if (!res.ok) throw problem(res.status === 404 ? 'gone' : 'offline');
+  const b = new Uint8Array(await res.arrayBuffer().catch(() => { throw problem('offline'); }));
+  try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(4, 16), additionalData: bytes(file) }, lock, b.subarray(16)); } catch { throw problem('damaged'); }
+}
+const unzip = (b) => new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+
+const SAY = {
+  none: 'This page is private. Please contact its owner.',
+  short: 'A part of the link is missing. Open the whole link again, right to the end, or contact the owner of this page.',
+  wrong: 'This link doesn’t open the page any more. Please contact its owner for a new one.',
+  offline: 'The page couldn’t be fetched. Check your connection and load it again.',
+  damaged: 'The page arrived damaged. Load it again in a few minutes.',
+  gone: 'The page was updated a moment ago. Load it again in a few minutes.',
+  old: 'This browser is too old to open the page. Update it, or try another one.',
+  file: 'This page opens only at its own web address, not in a saved copy.',
+};
+
+let openKey = '';
+async function unlock({ key, page }) {
+  if (!window.isSecureContext || location.protocol === 'file:') throw problem('file');
+  if (!window.crypto?.subtle || !window.DecompressionStream) throw problem('old');
+  const check = hex(await part(key, 'check', 8));
+  const at = OPEN.locked.find((l) => l.check === check);
+  if (!at) throw problem(key.length < OPEN.keyLength ? 'short' : 'wrong');
+  const site = JSON.parse(await unzip(await unseal(at.file, await lockOf(await part(key, 'lock')))));
+  keepKey(key, !!keptAlways());
+  openKey = key;
+  start(site, page);
+}
+
+// A copy of this page from before the last update asks for files that are no longer there. Fetch the page afresh, once.
+async function refresh(link) {
+  const tried = 'family-tree-public:refreshed';
+  if (store('sessionStorage')?.getItem(tried)) { store('sessionStorage').removeItem(tried); return false; }
+  try { store('sessionStorage').setItem(tried, '1'); await fetch(location.pathname, { cache: 'reload' }); } catch { return false; }
+  keepKey(link.key, !!keptAlways());
+  history.replaceState(null, '', plainAddress(link.page));
+  location.reload();
+  return true;
+}
+
+// ---- the unlocked website takes the place of this page
+
+function start(site, page) {
+  store('sessionStorage')?.removeItem('family-tree-public:refreshed');
+  history.scrollRestoration = 'auto';
+  lendPictures(site);
+  // Where to go: the page named in the link, or the one already in the address.
+  const to = page || (/^#\//.test(location.hash) ? location.hash.slice(1) : '');
+  history.replaceState(page ? null : history.state, '', plainAddress(to));
+  $('style').textContent = `${site.style}\n${site.extra}`;
+  document.body.innerHTML = site.body;
+  document.body.classList.add('unlocked');
+  const data = h('script', { type: 'application/json', id: 'data' });
+  data.textContent = JSON.stringify(site.data);
+  const run = h('script');
+  run.textContent = site.script;
+  document.body.append(data, run);
+  furnish(site);
+}
+
+const lockAgain = () => { forgetKey(); history.replaceState(null, '', plainAddress()); location.reload(); };
+function furnish(site) {
+  $('nav')?.append(h('button', { type: 'button', title: 'Close the locked part on this device', onclick: lockAgain }, 'Lock'));
+  if (site.note) document.querySelector('header.top')?.after(h('div', { class: 'seenbar' }, h('div', { class: 'wrap' }, h('span', {}, site.note))));
+  $('foot')?.replaceChildren(
+    ...site.foot.map((line) => h('span', {}, line)),
+    h('label', { class: 'keepopen' }, h('input', { type: 'checkbox', checked: !!keptAlways(), onchange: (e) => keepKey(openKey, e.target.checked) }), ' Keep it open on this device'));
+}
+
+// The website asks for its pictures by their place in the project. In this copy they are locked files with other names,
+// so a picture is fetched and opened when it comes near the screen. A file that isn't in this copy is plain text, not a link.
+function lendPictures(site) {
+  const LOCAL = /^(?:\.\.\/|thumbs\/)/;
+  const locks = site.locks.map((k) => lockOf(Uint8Array.from(atob(k), (c) => c.charCodeAt(0))));
+  const put = Element.prototype.setAttribute;
+  const placeOf = (address) => { try { return decodeURIComponent(address).replace(/^\.\.\//, ''); } catch { return address; } };
+  const made = new Map(), wanted = new WeakMap();
+  // Opened pictures take up memory. Beyond the newest sixty, those no longer on the page are let go.
+  async function tidy() {
+    for (const [place, p] of [...made].slice(0, Math.max(0, made.size - 60))) {
+      const address = await p.catch(() => null);
+      if (address && [...document.images].some((i) => i.src === address)) continue;
+      made.delete(place);
+      if (address) URL.revokeObjectURL(address);
+    }
+  }
+  function get(place) {
+    if (!made.has(place)) {
+      const [file, n] = site.pictures[place];
+      const p = locks[n].then((lock) => unseal(file, lock)).then((b) => URL.createObjectURL(new Blob([b], { type: 'image/jpeg' })));
+      p.catch(() => made.delete(place));
+      made.set(place, p);
+      tidy();
+    }
+    return made.get(place);
+  }
+  const fetchFor = (img) => get(wanted.get(img)).then((address) => { img.loading = 'eager'; put.call(img, 'src', address); }, () => img.dispatchEvent(new Event('error')));
+  // A cutting shows one spot of a picture. Until the picture is there it has no height, so it lies outside its own frame and
+  // would never count as near. The frame is watched in its place.
+  const watched = new WeakMap();
+  const near = new IntersectionObserver((all) => { for (const e of all) if (e.isIntersecting) { near.unobserve(e.target); fetchFor(watched.get(e.target)); } }, { rootMargin: '600px' });
+  function picture(img, address) {
+    const place = placeOf(address);
+    if (!site.pictures[place]) return void setTimeout(() => img.dispatchEvent(new Event('error')));
+    wanted.set(img, place);
+    // Hidden until it is there, or it would look broken for as long as it takes to arrive.
+    img.dataset.waiting = '';
+    for (const what of ['load', 'error']) img.addEventListener(what, () => delete img.dataset.waiting, { once: true });
+    setTimeout(() => {
+      if (img.loading !== 'lazy') return void fetchFor(img);
+      const frame = img.closest('.clip') || img;
+      watched.set(frame, img);
+      near.observe(frame);
+    });
+  }
+  function file(a, address) {
+    const place = placeOf(address);
+    if (!site.pictures[place]) { a.dataset.home = ''; a.title = 'This file is in the private archive, not in this copy.'; return; }
+    put.call(a, 'href', '#');
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      const tab = window.open('', '_blank');
+      get(place).then((to) => { if (tab) tab.location = to; }, () => tab?.close());
+    });
+  }
+  Element.prototype.setAttribute = function (name, value) {
+    const v = String(value);
+    if (name === 'src' && this.localName === 'img' && LOCAL.test(v)) picture(this, v);
+    else if (name === 'href' && this.localName === 'a' && LOCAL.test(v)) file(this, v);
+    else put.call(this, name, value);
+  };
+}
+
+// ---- start
+
+async function open(link) {
+  $('said').textContent = 'Opening…';
+  try { await unlock(link); } catch (e) {
+    if (e.kind === 'gone' && await refresh(link)) return;
+    if (!e.kind) console.error(e);
+    // A kept key that stopped working is forgotten. After any other trouble the link is still in the address, so loading the page tries again.
+    if (e.kind === 'wrong' && link.key === keptKey()) forgetKey();
+    $('said').textContent = SAY[e.kind] || SAY.damaged;
+  }
+}
+
+// A link with a key, pasted into a tab that already shows this page or the open website.
+addEventListener('hashchange', (e) => {
+  const link = readLink();
+  if (!link) return;
+  e.stopImmediatePropagation();
+  if (!openKey) { open(link); return; }
+  if (link.key === openKey) { location.replace(`#${link.page || '/'}`); return; }
+  history.replaceState(null, '', plainAddress(link.page));
+  keepKey(link.key, !!keptAlways());
+  location.reload();
+});
+
+const first = readLink(), known = first?.key ? first : keptKey() ? { key: keptKey(), page: '' } : null;
+if (known) open(known); else $('said').textContent = first ? SAY.short : SAY.none;
+
+})();</script>
+</body>
+</html>
